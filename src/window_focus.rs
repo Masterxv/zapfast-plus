@@ -1,13 +1,3 @@
-//! Gives the window the keyboard focus it can miss when it opens on Windows.
-//!
-//! eframe creates the window hidden and shows it after its first frame. winit
-//! maximizes a hidden window by showing it and hiding it again. The hide takes
-//! the keyboard focus but can leave the window active, and showing an active
-//! window activates nothing, so the focus stays empty. Windows then sends every
-//! key as a system key, for which it plays the error sound, and egui, told that
-//! the window has no focus, draws no text cursor. Switching to another window
-//! and back was the only way out.
-
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
