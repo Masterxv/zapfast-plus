@@ -65,7 +65,7 @@ pub fn idle_text_cursor(ui: &mut egui::Ui, user_input: bool) -> Option<CursorSty
     } else {
         None
     };
-    let id = egui::Id::new("idle-text-cursor");
+    let id = egui::Id::unique("idle-text-cursor");
     let mut activity = ctx.data_mut(|data| data.get_temp::<CursorActivity>(id).unwrap_or_default());
     let blink = activity.blinking(now, focus, user_input);
     ctx.data_mut(|data| data.insert_temp(id, activity));
@@ -123,7 +123,7 @@ pub fn egui_spinner(ui: &mut egui::Ui) -> egui::Response {
     // The same size, node and stroke as `egui::Spinner`, but stepped.
     let size = ui.style().spacing.interact_size.y;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
     if ui.is_rect_visible(rect) {
         request_frame(ui.ctx());
         let color = ui.visuals().strong_text_color();
@@ -154,8 +154,8 @@ pub(crate) mod tests {
 
     #[test]
     fn idle_cursor_stays_visible_and_resumes_on_input_or_focus_change() {
-        let first = egui::Id::new("first");
-        let second = egui::Id::new("second");
+        let first = egui::Id::unique("first");
+        let second = egui::Id::unique("second");
         let mut activity = CursorActivity::default();
         assert!(!activity.blinking(0.0, None, false));
         assert!(activity.blinking(1.0, Some(first), false));
@@ -171,7 +171,7 @@ pub(crate) mod tests {
     #[test]
     fn idle_text_field_does_not_keep_requesting_cursor_repaints() {
         let ctx = reading(false);
-        let field = egui::Id::new("idle-field");
+        let field = egui::Id::unique("idle-field");
         ctx.memory_mut(|memory| memory.request_focus(field));
         let mut text = String::new();
         let mut draw = |ui: &mut egui::Ui| {
@@ -192,11 +192,11 @@ pub(crate) mod tests {
     #[test]
     fn idle_modal_field_stops_blinking_and_restores_the_context_style() {
         let ctx = reading(false);
-        let field = egui::Id::new("modal-field");
+        let field = egui::Id::unique("modal-field");
         let mut text = String::new();
         let mut draw = |ui: &mut egui::Ui| {
             let _cursor_style = idle_text_cursor(ui, false);
-            egui::Modal::new(egui::Id::new("modal")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("modal")).show(ui.ctx(), |ui| {
                 ui.add(egui::TextEdit::singleline(&mut text).id(field));
             });
         };
