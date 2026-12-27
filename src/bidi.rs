@@ -1445,7 +1445,7 @@ mod tests {
             },
             |ui| {
                 let mut job = LayoutJob {
-                    wrap: wrap.clone(),
+                    wrap,
                     ..Default::default()
                 };
                 job.append(

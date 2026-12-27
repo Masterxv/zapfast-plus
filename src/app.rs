@@ -16749,9 +16749,8 @@ mod tests {
                 stepped,
             )
         };
-        let predicted = Duration::from_secs_f32(1.0 / 60.0);
-        assert_eq!(run(false), (Duration::from_millis(40) - predicted, false));
-        assert_eq!(run(true), (crate::motion::STEP - predicted, true));
+        assert_eq!(run(false), (Duration::from_millis(40), false));
+        assert_eq!(run(true), (crate::motion::STEP, true));
     }
 
     #[test]

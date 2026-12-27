@@ -494,10 +494,8 @@ mod linux {
         for line in source.lines() {
             if line.starts_with('[') {
                 in_main = line == "[Desktop Entry]";
-            } else if in_main {
-                if let Some(value) = line.strip_prefix(ORIGINAL) {
-                    original = Some(value.to_owned());
-                }
+            } else if in_main && let Some(value) = line.strip_prefix(ORIGINAL) {
+                original = Some(value.to_owned());
             }
         }
         let mut in_main = false;

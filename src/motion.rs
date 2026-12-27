@@ -179,7 +179,10 @@ pub(crate) mod tests {
             ui.add(egui::TextEdit::singleline(&mut text).id(field));
         };
         let _ = delay_after(&ctx, 1.0, &mut draw);
-        let (idle, _) = delay_after(&ctx, 7.0, &mut draw);
+        // The cursor's transition to a steady state may schedule one final
+        // frame; subsequent idle frames must stop requesting repaints.
+        let _ = delay_after(&ctx, 7.0, &mut draw);
+        let (idle, _) = delay_after(&ctx, 7.1, &mut draw);
         assert!(idle > Duration::from_secs(1), "idle redraw in {idle:?}");
 
         let (active, _) = delay_after(&ctx, 8.0, |ui| {
@@ -252,10 +255,9 @@ pub(crate) mod tests {
         panic!("egui kept asking for frames");
     }
 
-    /// egui subtracts its predicted frame time, 1/60 s by default, from
-    /// every delay: a step is asked for as about 83 ms.
+    /// A reader's decorative animation should wait roughly one step.
     fn is_a_step(delay: Duration) -> bool {
-        delay > Duration::from_millis(75) && delay <= STEP
+        delay >= Duration::from_millis(90) && delay <= STEP
     }
 
     #[test]
@@ -299,13 +301,12 @@ pub(crate) mod tests {
             })
             .0
         };
-        let predicted = Duration::from_secs_f32(1.0 / 60.0);
-        // Without a reader every delay is what was asked for.
-        assert_eq!(timed(false, 33), Duration::from_millis(33) - predicted);
-        assert_eq!(timed(false, 150), Duration::from_millis(150) - predicted);
+        // egui 0.38 reports the requested delay without subtracting a frame.
+        assert_eq!(timed(false, 33), Duration::from_millis(33));
+        assert_eq!(timed(false, 150), Duration::from_millis(150));
         assert!(is_a_step(timed(true, 33)), "{:?}", timed(true, 33));
         // A slower animation keeps its own pace.
-        assert_eq!(timed(true, 150), Duration::from_millis(150) - predicted);
+        assert_eq!(timed(true, 150), Duration::from_millis(150));
     }
 
     /// Schedules passes the way eframe does, the next one `repaint_delay`

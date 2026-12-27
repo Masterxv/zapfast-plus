@@ -194,9 +194,7 @@ impl egui::load::ImageLoader for BoundedImageLoader {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .values()
             .map(|entry| match entry {
-                Poll::Ready(Ok(image)) => {
-                    image.pixels().len() * std::mem::size_of::<egui::Color32>()
-                }
+                Poll::Ready(Ok(image)) => std::mem::size_of_val(image.pixels()),
                 Poll::Ready(Err(err)) => err.len(),
                 Poll::Pending => 0,
             })

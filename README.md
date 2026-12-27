@@ -112,6 +112,9 @@ All extra controls live under the GB sections in Settings and in chat/message co
 - Bubble corner radius slider, message font scale multiplier, and monospace message toggle
 - Per-chat custom wallpaper overrides (color or local image)
 - Custom ZapFast Plus icon (black circular background, red message outline, red `+` mark) and updated About branding crediting **Lucas Apolinário** alongside **Carmine Paolino**
+- Selectable app icon with previews in **GB → Interface & organization**: ZapFast Plus, WhatsApp Desktop, or WhatsApp Plus; the selected icon updates the window, tray, and installed launcher on supported packages
+- Chat search loads older matches as you scroll; shared media, documents, and links open from a local index
+- Contact cards can be sent from the chat composer’s **+** menu; calls keep the computer awake until they end
 - Full localization across 12 languages including complete Brazilian Portuguese (`pt-BR`) translations for all ZapFast Plus modules
 
 ## Community

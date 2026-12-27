@@ -1785,7 +1785,7 @@ mod tests {
             frame(&mut app, &mut tour, &ctx, Vec::new());
         }
         click(&mut app, &mut tour, &ctx, "Dark");
-        let menu_pos = tour.labels["Nord"];
+        let menu_pos = tour.labels["Follow system"];
         for name in [
             "Follow system",
             "Light",
@@ -1823,11 +1823,12 @@ mod tests {
             }
             assert!(
                 tour.labels.contains_key(name),
-                "missing theme choice {name}"
+                "missing theme choice {name}; menu at {menu_pos:?}, visible: {:?}",
+                tour.labels.keys().collect::<Vec<_>>()
             );
         }
         for _ in 0..20 {
-            if tour.labels.contains_key("Follow system") {
+            if tour.labels.contains_key("Nord") {
                 break;
             }
             frame(
@@ -1853,8 +1854,53 @@ mod tests {
             egui::Color32::from_rgb(0x2e, 0x34, 0x40)
         );
         click(&mut app, &mut tour, &ctx, "Nord");
+        for _ in 0..20 {
+            if tour.labels.contains_key("Follow system") {
+                break;
+            }
+            frame(
+                &mut app,
+                &mut tour,
+                &ctx,
+                vec![
+                    Event::PointerMoved(menu_pos),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 30.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
+        // A label can be painted while its row is still clipped at the
+        // popup edge. Scroll it fully into view before clicking.
+        for _ in 0..5 {
+            frame(
+                &mut app,
+                &mut tour,
+                &ctx,
+                vec![
+                    Event::PointerMoved(menu_pos),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 30.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+        }
         click(&mut app, &mut tour, &ctx, "Follow system");
-        assert!(app.settings.custom_theme.is_none());
+        assert!(
+            app.settings.custom_theme.is_none(),
+            "Follow system at {:?}, custom theme {:?}, choice {:?}",
+            tour.labels.get("Follow system"),
+            app.settings.custom_theme,
+            app.settings.theme
+        );
         assert_eq!(app.settings.theme, ThemeChoice::System);
     }
 

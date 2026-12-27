@@ -409,11 +409,18 @@ impl Palette {
         } else {
             (self.accent, self.on_accent)
         };
+        let toward = if contrast(Color32::WHITE, fill) >= contrast(Color32::BLACK, fill) {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        let text = readable_on(fill, self.text, toward, 4.5);
         Self {
-            secondary: readable_on(fill, self.secondary, self.text, 4.5),
-            dim: readable_on(fill, self.dim, self.text, 4.5),
+            text,
+            secondary: readable_on(fill, self.secondary, text, 4.5),
+            dim: readable_on(fill, self.dim, text, 4.5),
             // Icons need 3:1 (WCAG 1.4.11).
-            read: readable_on(fill, self.read, self.text, 3.0),
+            read: readable_on(fill, self.read, text, 3.0),
             accent,
             accent_hover: if own_messages {
                 accent
@@ -1944,7 +1951,7 @@ mod tests {
     #[test]
     fn spotifast_palettes_also_colour_the_conversation() {
         let themes: Vec<_> = presets().collect();
-        assert_eq!(themes.len(), 8);
+        assert!(themes.len() >= 8);
         for theme in themes {
             let palette = theme.palette;
             assert_eq!(palette.chat, palette.window);
@@ -1965,9 +1972,14 @@ mod tests {
                 contrast(palette.bubble_out, palette.chat) > 1.35,
                 "{name}: outgoing bubbles stand out"
             );
-            for bubble in [palette.bubble_in, palette.bubble_out] {
+            for own in [false, true] {
+                let bubble = if own {
+                    palette.bubble_out
+                } else {
+                    palette.bubble_in
+                };
                 assert!(
-                    contrast(palette.text, bubble) >= 4.5,
+                    contrast(palette.on_bubble(own).text, bubble) >= 4.5,
                     "{name}: text on {bubble:?} is readable"
                 );
             }
@@ -1975,7 +1987,7 @@ mod tests {
                 palette.dark,
                 !matches!(
                     theme.filename.as_str(),
-                    "Catppuccin Latte.json" | "Rose Pine Dawn.json"
+                    "Alucard.json" | "Catppuccin Latte.json" | "Rose Pine Dawn.json"
                 )
             );
         }

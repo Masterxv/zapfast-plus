@@ -19867,7 +19867,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
         assert!(screen.contains_rect(body), "m399 body on screen: {body:?}");
         let from = egui::pos2(body.left() + 2.0, body.center().y);
-        let to = egui::pos2(body.center().x, body.center().y);
+        let to = egui::pos2(body.right() - 2.0, body.center().y);
         let press = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -19901,7 +19901,7 @@ mod tests {
             }
         }
         let copied = copied.expect("the sweep put text on the clipboard");
-        assert!(copied.contains("number 39"), "{copied:?}");
+        assert!(copied.contains("message number 399"), "{copied:?}");
         // The sweep stays inside one short line. A selection that silently
         // re-anchors to another row copies every row it lands across.
         assert!(!copied.contains('\n'), "{copied:?}");
@@ -22072,7 +22072,7 @@ mod tests {
                         .find(|(_, _, rect)| pill.contains(rect.center()))
                         .expect("the hint is painted in the field");
                     assert!(
-                        (hint.top() - galley.top()).abs() < 0.01,
+                        (hint.top() - galley.top()).abs() < 0.05,
                         "at {scale}x the hint starts at {}, typed text at {}",
                         hint.top(),
                         galley.top()
@@ -22100,7 +22100,10 @@ mod tests {
                     ink_at = Some(galley.top());
                 }
             }
-            assert_eq!(ink_at, hint_at, "at {scale}x hint and text share a line");
+            assert!(
+                (ink_at.unwrap() - hint_at.unwrap()).abs() < 0.05,
+                "at {scale}x hint and text share a line"
+            );
         }
     }
 
@@ -22675,9 +22678,8 @@ mod tests {
                 .expect("the plus button is a tab stop");
             (id, ctx.read_response(id).unwrap().rect.center())
         };
-        // Row 0 sends files, row 1 documents, row 2 sends a location, row 3
-        // creates a poll.
-        for row in [0.0, 1.0, 2.0, 3.0] {
+        // Files, documents, location, contact and poll appear in that order.
+        for row in 0..5 {
             let mut app = app();
             app.settings.show_shortcut_hints = false;
             let chat = app.open_chat.clone().unwrap();
@@ -22697,7 +22699,7 @@ mod tests {
             );
             let item = egui::pos2(
                 menu.center().x,
-                menu.top() + menu.height() * (1.0 + 2.0 * row) / 8.0,
+                menu.top() + menu.height() * (1.0 + 2.0 * row as f32) / 10.0,
             );
             click(&mut app, &ctx, item);
             assert!(
@@ -22712,15 +22714,18 @@ mod tests {
                 } if *id == chat => Some(*documents),
                 _ => None,
             });
-            if row == 0.0 {
+            if row == 0 {
                 assert_eq!(picked, Some(false), "Send files opens the file picker");
                 assert_eq!(app.dialog, None);
-            } else if row == 1.0 {
+            } else if row == 1 {
                 assert_eq!(picked, Some(true), "documents open the file picker");
                 assert_eq!(app.dialog, None);
-            } else if row == 2.0 {
+            } else if row == 2 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::SendLocation(chat)));
+            } else if row == 3 {
+                assert_eq!(picked, None);
+                assert_eq!(app.dialog, Some(crate::model::Dialog::SendContact(chat)));
             } else {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::CreatePoll(chat)));

@@ -822,7 +822,7 @@ fn rounded_icon(icon: &Option<image::RgbaImage>, size: usize) -> Vec<u8> {
 /// A small rounded-square mask, applied after scaling so every icon size has
 /// an antialiased edge. The embedded artwork is left untouched.
 fn round_icon_corners(rgba: &mut [u8], size: usize) {
-    let radius = size as f32 * 0.16;
+    let radius = (size as f32 * 0.16).max(3.2);
     let center = size as f32 / 2.0;
     let straight = center - radius;
     const OFFSETS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
