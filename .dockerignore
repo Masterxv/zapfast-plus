@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!railway-dashboard/
+!railway-dashboard/bridge/
+!railway-dashboard/bridge/Cargo.toml
+!railway-dashboard/bridge/Cargo.lock
+!railway-dashboard/bridge/src/
+!railway-dashboard/bridge/src/**
+!railway-dashboard/requirements.txt
+!railway-dashboard/app.py
+!railway-dashboard/start.sh

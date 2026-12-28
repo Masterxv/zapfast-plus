@@ -4,6 +4,9 @@ on:
     branches: [railway-number-dashboard]
     paths:
       - railway-dashboard/**
+      - Dockerfile
+      - railway.toml
+      - .dockerignore
       - .github/workflows/railway-number-dashboard.yml
   workflow_dispatch:
 permissions:
@@ -21,4 +24,4 @@ jobs:
       - name: Shell syntax
         run: bash -n railway-dashboard/start.sh
       - name: Build the deployable container
-        run: docker build -t personal-number-dashboard:ci railway-dashboard
+        run: docker build -t personal-number-dashboard:ci .
