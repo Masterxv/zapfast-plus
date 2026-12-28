@@ -58,6 +58,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root/"selection.json").read_text())["chat"],"test@g.us")
         self.assertEqual(self.call("/stop",method="POST",fields={"csrf":token})["status"],"303 See Other")
         self.assertEqual(json.loads((self.root/"selection.json").read_text()),{})
+    def test_reconnect_requires_auth_csrf_and_stopped_bridge(self):
+        self.write("state.json", {"connection":"Bridge stopped","bridge_detail":"Exit code 1"})
+        page = self.call()["body"]
+        self.assertIn("Reconnect WhatsApp",page)
+        self.assertIn("Exit code 1",page)
+        token = re.search(r'name="csrf" value="([^"]+)"',page).group(1)
+        fields = {"csrf":token}
+        self.assertEqual(self.call("/reconnect",auth=False,method="POST",fields=fields)["status"],"401 Unauthorized")
+        self.assertEqual(self.call("/reconnect",method="POST")["status"],"400 Bad Request")
+        self.assertEqual(self.call("/reconnect",method="POST",fields={"csrf":"bad"})["status"],"403 Forbidden")
+        self.assertEqual(self.call("/reconnect",method="POST",fields=fields)["status"],"303 See Other")
+        self.assertTrue((self.root/"restart-request.json").exists())
+        for connection in ("Linked","Unlinked","Pairing","Reconnecting"):
+            self.write("state.json",{"connection":connection})
+            self.assertNotIn("Reconnect WhatsApp",self.call()["body"])
+            self.assertEqual(self.call("/reconnect",method="POST",fields=fields)["status"],"409 Conflict")
+
     def test_automatic_own_chat_display(self):
         own = "111122223333@lid"
         self.write("state.json",{"connection":"Linked","chats":[own],"self_chat":own,"chat_names":{own:"My account (You)"},"selected":own,"selected_at":9})

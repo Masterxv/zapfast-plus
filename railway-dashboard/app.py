@@ -94,6 +94,12 @@ def document(state, selection, show, csrf, aliases=None):
     qr = ""
     if conn == "Pairing" and state.get("qr") and int(state.get("qr_until", 0)) > time.time():
         qr = '<img class="qr" src="/qr" alt="WhatsApp linked device QR code"><p>On your phone, open WhatsApp → Linked devices → Link a device. Scan this QR code.</p>'
+    connection_controls = ""
+    detail = state.get("bridge_detail")
+    if conn in ("Bridge stopped", "Reconnecting") and isinstance(detail, str):
+        connection_controls += f'<p>{safe(detail)}</p>'
+    if conn == "Bridge stopped":
+        connection_controls += f'<form method="post" action="/reconnect"><input type="hidden" name="csrf" value="{safe(csrf)}"><button type="submit">Reconnect WhatsApp</button></form><p>If this fails again, check the Railway deployment logs. Your linked session is not deleted.</p>'
     selected = selection.get("chat", "")
     chats = state.get("chats", [])
     options = "".join(f'<option value="{safe(chat)}" {"selected" if selected == chat else ""}>{safe(chat_label(chat,state,aliases))}</option>' for chat in chats if isinstance(chat, str))
@@ -105,7 +111,7 @@ def document(state, selection, show, csrf, aliases=None):
             chat_form += f'<form method="post" action="/rename"><input type="hidden" name="csrf" value="{safe(csrf)}"><input type="hidden" name="chat" value="{safe(selected)}"><input type="text" name="name" maxlength="80" value="{safe(current_name)}" placeholder="Custom conversation name" aria-label="Custom conversation name"><button type="submit">Save name</button></form>'
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="12"><title>Personal number dashboard</title><style>{STYLES}</style></head><body><main>
 <header><div><h1>Number dashboard</h1><small>Your linked account</small></div><span class="status">{safe(conn)}</span></header>
-<section><h2>WhatsApp connection</h2>{qr}<p>Pair your own account. To disconnect permanently, remove the companion from Linked devices on your phone.</p></section>
+<section><h2>WhatsApp connection</h2>{qr}{connection_controls}<p>Pair your own account. To disconnect permanently, remove the companion from Linked devices on your phone.</p></section>
 <section><h2>Conversation</h2><p>Your own WhatsApp conversation (Message yourself) is selected automatically after linking. Send one international-format phone number per message from your phone. To switch to another conversation, send a message there first, then select it here.</p>{chat_form}<p>New outgoing messages only. Six checks per hour; uncertain responses remain Unknown.</p></section>
 <div class="grid"><div class="stat">Registered<strong class="green">{counts["registered"]}</strong></div><div class="stat">Unregistered<strong class="red">{counts["unregistered"]}</strong></div><div class="stat">Unknown / pending<strong class="amber">{counts["unknown"]+counts["pending"]}</strong></div></div>
 <section><h2>Numbers</h2><nav>{tabs}</nav><table><thead><tr><th>Phone number</th><th>Status</th><th>Updated</th></tr></thead><tbody>{table}</tbody></table></section>
@@ -176,7 +182,7 @@ def create_app(password=None, runtime=None):
             output = io.BytesIO()
             image.save(output)
             return response("200 OK",output.getvalue(),"image/svg+xml")
-        if path in ("/select","/stop","/rename") and method == "POST":
+        if path in ("/select","/stop","/rename","/reconnect") and method == "POST":
             try:
                 length = int(env.get("CONTENT_LENGTH", "0"))
                 if not 0 < length <= 4096:
@@ -187,7 +193,11 @@ def create_app(password=None, runtime=None):
             token = fields.get("csrf", [""])[0]
             if not hmac.compare_digest(token.encode(), csrf.encode()):
                 return response("403 Forbidden","Invalid request")
-            if path == "/select":
+            if path == "/reconnect":
+                if state.get("connection") != "Bridge stopped":
+                    return response("409 Conflict", "Reconnect is available only when the bridge has stopped.")
+                write_selection(runtime/"restart-request.json", {"requested_at":int(time.time())})
+            elif path == "/select":
                 chat = fields.get("chat", [""])[0]
                 if state.get("connection") != "Linked" or not chat or chat not in state.get("chats", []):
                     return response("400 Bad Request","Select an available linked conversation")

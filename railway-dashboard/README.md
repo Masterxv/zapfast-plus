@@ -18,7 +18,7 @@ Open the website, sign in with username `admin` and your password, and scan the 
 
 ## Runtime reliability
 
-The web process remains available if the WhatsApp bridge stops. Unexpected bridge exits are retried up to three times with a short increasing delay. An explicit unlink is not retried. If retries are exhausted, the dashboard stays online and reports Bridge stopped; inspect the deployment log and redeploy after fixing the cause.
+The web process remains available if the WhatsApp bridge stops. Unexpected bridge exits are retried up to three times with a short increasing delay. An explicit unlink is not retried. If retries are exhausted, the dashboard stays online and reports Bridge stopped; use the authenticated Reconnect WhatsApp button for a bounded manual retry (at most once every five minutes). This preserves the stored session, does not retry explicit unlinking, and never sends messages. The Railway log includes the bridge exit code; inspect it if reconnecting fails.
 
 For continuous service, check **Settings → Deploy → Serverless** in Railway and disable it if your plan permits; redeploy for the change to apply. Railway's sleep is separate from the bridge supervisor. The Free plan may require serverless sleep. Attach a private volume at /data to preserve your linked-device session across restarts. No artificial traffic is sent to bypass provider sleep.
 

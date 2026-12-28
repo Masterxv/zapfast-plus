@@ -9,5 +9,5 @@ fi
 unset password
 mkdir -p "$DASHBOARD_RUNTIME" "$DASHBOARD_DATA"
 chmod 700 "$DASHBOARD_RUNTIME" "$DASHBOARD_DATA"
-rm -f "$DASHBOARD_RUNTIME/state.json" "$DASHBOARD_RUNTIME/selection.json" "$DASHBOARD_RUNTIME/aliases.json"
+rm -f "$DASHBOARD_RUNTIME/state.json" "$DASHBOARD_RUNTIME/selection.json" "$DASHBOARD_RUNTIME/aliases.json" "$DASHBOARD_RUNTIME/restart-request.json"
 exec python /app/supervisor.py
