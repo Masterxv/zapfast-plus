@@ -23,6 +23,7 @@ def report_state(path, connection, detail=None):
     if connection == "Unlinked":
         state.update(chats=[], chat_names={}, self_chat=None, selected=None, selected_at=0, entries=[])
         (path.parent / "aliases.json").unlink(missing_ok=True)
+        (path.parent / "imports.json").unlink(missing_ok=True)
     fd, name = tempfile.mkstemp(prefix=".state-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:

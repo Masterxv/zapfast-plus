@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from urllib.parse import urlencode
 
-from app import create_app, rows_for
+from app import create_app, rows_for, import_numbers
 
 class DashboardTests(unittest.TestCase):
     def setUp(self):
@@ -121,6 +121,54 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("Detected (not checked)",page)
         self.assertNotIn("12025550101",page)
         self.assertNotIn("12025550100",self.call(query="filter=registered")["body"])
+
+    def test_import_numbers_normalizes_csv_and_txt(self):
+        self.assertEqual(import_numbers("contacts.txt",b"+1 (202) 555-0100\n+12025550100\ninvalid\n+442079460000"),["12025550100","442079460000"])
+        self.assertEqual(import_numbers("contacts.csv",b"name,phone_number\nAlice,+12025550100\nBob,+1-202-555-0100"),["12025550100"])
+        self.assertEqual(import_numbers("single.csv",b"+12025550100\n+442079460000"),["12025550100","442079460000"])
+        with self.assertRaises(ValueError):
+            import_numbers("contacts.exe",b"+12025550100")
+        with self.assertRaises(ValueError):
+            import_numbers("contacts.csv",b"name,status\nAlice,registered")
+        self.assertEqual(len(import_numbers("many.txt", "\n".join("+1202555%04d" % i for i in range(35)).encode())),30)
+
+    def test_upload_dedup_and_match_existing_status(self):
+        self.write("selection.json",{"chat":"self@lid","enabled_at":3})
+        self.write("state.json",{"connection":"Linked","selected":"self@lid","selected_at":3,"entries":[{"number":"12025550100","status":"registered"}]})
+        page = self.call("/upload")["body"]
+        self.assertIn('type="file"',page)
+        self.assertNotIn('http-equiv="refresh"',page)
+        token = re.search(r'name="csrf" value="([^"]+)"',page).group(1)
+        def upload(csrf=token, consent="yes", authenticated=True):
+            boundary = "upload-boundary"
+            parts = []
+            for name,value in [("csrf",csrf),("consent",consent)]:
+                parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n')
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="contacts.txt"\r\nContent-Type: text/plain\r\n\r\n+12025550100\n+1 (202) 555-0101\n+12025550101\r\n--{boundary}--\r\n')
+            body = "".join(parts).encode()
+            env = {"PATH_INFO":"/upload","REQUEST_METHOD":"POST","CONTENT_TYPE":"multipart/form-data; boundary="+boundary,"CONTENT_LENGTH":str(len(body)),"wsgi.input":io.BytesIO(body)}
+            if authenticated:
+                env["HTTP_AUTHORIZATION"] = self.auth
+            result = {}
+            def start(status, headers):
+                result["status"] = status
+            list(self.app(env,start))
+            return result["status"]
+        self.assertEqual(upload(authenticated=False),"401 Unauthorized")
+        self.assertEqual(upload(csrf="wrong"),"403 Forbidden")
+        self.assertEqual(upload(consent="no"),"400 Bad Request")
+        self.assertEqual(upload(),"303 See Other")
+        self.assertEqual(upload(),"303 See Other")
+        stored = json.loads((self.root/"imports.json").read_text())
+        self.assertEqual(len(stored["numbers"]),2)
+        all_page = self.call()["body"]
+        self.assertEqual(all_page.count("+12025550100"),1)
+        self.assertEqual(all_page.count("+12025550101"),1)
+        self.assertIn("12025550100",self.call(query="filter=registered")["body"])
+        self.assertIn("12025550101",self.call(query="filter=detected")["body"])
+        self.assertEqual(self.call("/clear-upload",method="POST",fields={"csrf":token})["status"],"303 See Other")
+        self.assertNotIn("12025550101",self.call()["body"])
+        self.assertIn("12025550100",self.call()["body"])
 
     def test_escapes_and_no_lookup_route(self):
         self.write("state.json",{"connection":"<script>alert(1)</script>","chats":[]})

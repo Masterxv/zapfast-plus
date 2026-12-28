@@ -1,6 +1,9 @@
 """Private WSGI dashboard. No lookup endpoint, no raw message input."""
 import base64
 import binascii
+import csv
+from email.parser import BytesParser
+from email.policy import default as email_policy
 import hmac
 import html
 import io
@@ -8,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import re
 import tempfile
 import threading
 import time
@@ -32,6 +36,8 @@ nav a.active{background:#3566a5;color:white}table{width:100%;border-collapse:col
 @media(max-width:560px){main{padding:20px 12px}section{padding:15px}.grid{grid-template-columns:repeat(2,1fr);gap:6px}.stat{padding:8px}.stat strong{font-size:1.3rem}th:last-child,td:last-child{display:none}}
 """
 FILTERS = ("all", "registered", "unregistered", "unknown", "pending", "detected")
+MAX_UPLOAD_BYTES = 65536
+MAX_IMPORTED = 30
 LABELS = {"registered":"Registered","unregistered":"Unregistered","unknown":"Unknown","pending":"Pending","detected":"Detected (not checked)"}
 
 def read_json(path, fallback):
@@ -59,6 +65,75 @@ def rows_for(state, selection):
     rows = state.get("entries", [])
     return [r for r in rows if isinstance(r, dict) and r.get("status") in LABELS and isinstance(r.get("number"), str)] if isinstance(rows, list) else []
 
+def normalize_number(value):
+    value = value.strip()
+    if not re.fullmatch(r"\+[0-9 ()-]+", value):
+        return None
+    digits = "".join(c for c in value if c.isascii() and c.isdigit())
+    return digits if 8 <= len(digits) <= 15 and not digits.startswith("0") else None
+
+def import_numbers(filename, payload):
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise ValueError("File exceeds 64 KiB.")
+    content = payload.decode("utf-8-sig")
+    if filename.lower().endswith(".txt"):
+        values = content.splitlines()
+    elif filename.lower().endswith(".csv"):
+        records = list(csv.reader(io.StringIO(content), strict=True))
+        if not records:
+            return []
+        headers = [cell.strip().lower().replace(" ", "_") for cell in records[0]]
+        columns = [i for i, h in enumerate(headers) if h in ("phone", "number", "phone_number", "mobile", "mobile_number")]
+        if len(columns) == 1:
+            idx = columns[0]
+            values = [row[idx] for row in records[1:] if len(row) > idx]
+        elif all(len(row) <= 1 for row in records):
+            values = [row[0] for row in records if row]
+        else:
+            raise ValueError("CSV needs one phone_number column.")
+    else:
+        raise ValueError("Choose a TXT or CSV file.")
+    return list(dict.fromkeys(number for value in values if (number := normalize_number(value))))[:MAX_IMPORTED]
+
+def upload_parts(env):
+    content_type = env.get("CONTENT_TYPE", "")
+    length = int(env.get("CONTENT_LENGTH", "0"))
+    if not 0 < length <= MAX_UPLOAD_BYTES + 4096 or not content_type.startswith("multipart/form-data") or any(c in content_type for c in "\r\n"):
+        raise ValueError("Choose a TXT or CSV file up to 64 KiB.")
+    body = env["wsgi.input"].read(length)
+    msg = BytesParser(policy=email_policy).parsebytes(("Content-Type: " + content_type + "\r\nMIME-Version: 1.0\r\n\r\n").encode("ascii") + body)
+    if not msg.is_multipart() or msg.defects:
+        raise ValueError("Invalid upload.")
+    fields = {}
+    upload = None
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        data = part.get_payload(decode=True)
+        if part.get_content_disposition() != "form-data" or not isinstance(data, bytes):
+            raise ValueError("Invalid upload.")
+        if name == "file" and upload is None and part.get_filename():
+            upload = (part.get_filename(), data)
+        elif name in ("csrf", "consent") and name not in fields and len(data) <= 200:
+            fields[name] = data.decode("utf-8")
+        else:
+            raise ValueError("Invalid upload.")
+    if upload is None:
+        raise ValueError("Choose a TXT or CSV file.")
+    return fields, upload
+
+def imported_rows(imports, selection):
+    if not selection.get("chat") or imports.get("chat") != selection.get("chat") or imports.get("enabled_at") != selection.get("enabled_at"):
+        return {}
+    rows = imports.get("numbers", {})
+    if not isinstance(rows, dict):
+        return {}
+    return {n: t for n, t in rows.items() if isinstance(n, str) and normalize_number("+" + n) == n and isinstance(t, int)}
+
+def merged_rows(state, selection, imports):
+    rows = rows_for(state, selection)
+    seen = {row["number"] for row in rows}
+    return rows + [{"number":n, "status":"detected", "checked_at":t} for n,t in imported_rows(imports, selection).items() if n not in seen]
+
 def safe(text):
     return html.escape(str(text), quote=True)
 
@@ -74,10 +149,11 @@ def chat_label(chat, state, aliases):
     kind = "Group" if chat.endswith("@g.us") else "Conversation"
     return f"{kind} ending {suffix}"
 
-def document(state, selection, show, csrf, aliases=None):
+def document(state, selection, show, csrf, aliases=None, imports=None):
     aliases = aliases or {}
     conn = str(state.get("connection", "Starting"))
-    rows = rows_for(state, selection)
+    imports = imports or {}
+    rows = merged_rows(state, selection, imports)
     counts = {key: sum(r["status"] == key for r in rows) for key in LABELS}
     tabs = "".join(f'<a class="{"active" if key == show else ""}" href="/?filter={key}">{safe(LABELS.get(key, "All"))}</a>' for key in FILTERS)
     visible = [r for r in rows if show == "all" or r["status"] == show]
@@ -109,10 +185,18 @@ def document(state, selection, show, csrf, aliases=None):
         if selected in chats:
             current_name = aliases.get(selected, "")
             chat_form += f'<form method="post" action="/rename"><input type="hidden" name="csrf" value="{safe(csrf)}"><input type="hidden" name="chat" value="{safe(selected)}"><input type="text" name="name" maxlength="80" value="{safe(current_name)}" placeholder="Custom conversation name" aria-label="Custom conversation name"><button type="submit">Save name</button></form>'
+    if selected and conn == "Linked":
+        imported_count = len(imported_rows(imports, selection))
+        upload_form = f'<p><a href="/upload">Choose TXT or CSV file</a></p><p>{imported_count} of {MAX_IMPORTED} imported numbers · duplicates merged with existing results.</p>'
+        if imported_count:
+            upload_form += f'<form method="post" action="/clear-upload"><input type="hidden" name="csrf" value="{safe(csrf)}"><button type="submit">Clear uploaded list</button></form>'
+    else:
+        upload_form = '<p>Link WhatsApp and select a conversation to import numbers into this private session.</p>'
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="12"><title>Personal number dashboard</title><style>{STYLES}</style></head><body><main>
 <header><div><h1>Number dashboard</h1><small>Your linked account</small></div><span class="status">{safe(conn)}</span></header>
 <section><h2>WhatsApp connection</h2>{qr}{connection_controls}<p>Pair your own account. To disconnect permanently, remove the companion from Linked devices on your phone.</p></section>
 <section><h2>Conversation</h2><p>Your own WhatsApp conversation (Message yourself) is selected automatically after linking. Send multiple international-format numbers on separate lines to detect them and remove duplicates. To check registration for a contact you have permission to verify, send that number alone in a separate message. To switch to another conversation, send a message there first, then select it here.</p>{chat_form}<p>New outgoing messages only. Multiline detection is local, not a registration check. Six individual checks per hour; uncertain responses remain Unknown.</p></section>
+<section><h2>Upload numbers</h2><p>TXT: one international-format number per line. CSV: a phone_number column. Imported numbers are detected locally; existing individual verification results are matched automatically. No WhatsApp messages are sent or deleted.</p>{upload_form}</section>
 <div class="grid"><div class="stat">Registered<strong class="green">{counts["registered"]}</strong></div><div class="stat">Unregistered<strong class="red">{counts["unregistered"]}</strong></div><div class="stat">Unknown / pending<strong class="amber">{counts["unknown"]+counts["pending"]}</strong></div><div class="stat">Detected<strong>{counts["detected"]}</strong></div></div>
 <section><h2>Numbers</h2><nav>{tabs}</nav><table><thead><tr><th>Phone number</th><th>Status</th><th>Updated</th></tr></thead><tbody>{table}</tbody></table></section>
 <footer>Private session · No raw message archive · Results refresh automatically.</footer></main></body></html>'''
@@ -127,6 +211,7 @@ def create_app(password=None, runtime=None):
     failures = 0
     locked_until = 0.0
     failure_lock = threading.Lock()
+    imports_lock = threading.Lock()
 
     def authenticate(authorization):
         nonlocal failures, locked_until
@@ -173,6 +258,7 @@ def create_app(password=None, runtime=None):
         state = read_json(runtime/"state.json", {})
         selection = read_json(runtime/"selection.json", {})
         aliases = read_json(runtime/"aliases.json", {})
+        imports = read_json(runtime/"imports.json", {})
         if path == "/qr" and method == "GET":
             if state.get("connection") != "Pairing" or state.get("qr_until", 0) <= time.time() or not isinstance(state.get("qr"), str):
                 return response("404 Not Found","No active QR")
@@ -182,7 +268,35 @@ def create_app(password=None, runtime=None):
             output = io.BytesIO()
             image.save(output)
             return response("200 OK",output.getvalue(),"image/svg+xml")
-        if path in ("/select","/stop","/rename","/reconnect") and method == "POST":
+        if path == "/upload" and method == "GET":
+            if state.get("connection") != "Linked" or not selection.get("chat"):
+                return response("409 Conflict","Link WhatsApp and select a conversation first.")
+            page = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Upload numbers</title><style>{STYLES}</style></head><body><main><p><a href="/">Back to dashboard</a></p><section><h1>Upload numbers</h1><p>TXT: one international-format number per line. CSV: phone_number column. Up to 30 unique imported numbers, 64 KiB. Imports do not trigger registration checks.</p><form method="post" action="/upload" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{safe(csrf)}"><input type="file" name="file" accept=".txt,.csv,text/plain,text/csv" required aria-label="Phone number file"><label><input type="checkbox" name="consent" value="yes" required> I have permission to store these contacts.</label><button type="submit">Upload numbers</button></form></section></main></body></html>'''
+            return response("200 OK",page,"text/html; charset=utf-8")
+        if path == "/upload" and method == "POST":
+            try:
+                fields, (filename, payload) = upload_parts(env)
+                if not hmac.compare_digest(fields.get("csrf","").encode(), csrf.encode()):
+                    return response("403 Forbidden","Invalid request")
+                if fields.get("consent") != "yes":
+                    return response("400 Bad Request","Confirm permission to store the contacts.")
+                numbers = import_numbers(filename, payload)
+                if not numbers:
+                    return response("400 Bad Request","No valid international-format phone numbers found.")
+            except (ValueError, UnicodeError, csv.Error):
+                return response("400 Bad Request","Invalid TXT or CSV upload. Use international-format numbers with +, under 64 KiB.")
+            with imports_lock:
+                current = read_json(runtime/"selection.json", {})
+                if state.get("connection") != "Linked" or not current.get("chat") or current != selection:
+                    return response("409 Conflict","Link WhatsApp and select a conversation first.")
+                active = imported_rows(read_json(runtime/"imports.json", {}), current)
+                for number in numbers:
+                    if len(active) >= MAX_IMPORTED:
+                        break
+                    active.setdefault(number, int(time.time()))
+                write_selection(runtime/"imports.json", {**current, "numbers":active})
+            return response("303 See Other",extra=[("Location","/")])
+        if path in ("/select","/stop","/rename","/reconnect","/clear-upload") and method == "POST":
             try:
                 length = int(env.get("CONTENT_LENGTH", "0"))
                 if not 0 < length <= 4096:
@@ -193,7 +307,10 @@ def create_app(password=None, runtime=None):
             token = fields.get("csrf", [""])[0]
             if not hmac.compare_digest(token.encode(), csrf.encode()):
                 return response("403 Forbidden","Invalid request")
-            if path == "/reconnect":
+            if path == "/clear-upload":
+                with imports_lock:
+                    (runtime/"imports.json").unlink(missing_ok=True)
+            elif path == "/reconnect":
                 if state.get("connection") != "Bridge stopped":
                     return response("409 Conflict", "Reconnect is available only when the bridge has stopped.")
                 write_selection(runtime/"restart-request.json", {"requested_at":int(time.time())})
@@ -202,7 +319,9 @@ def create_app(password=None, runtime=None):
                 if state.get("connection") != "Linked" or not chat or chat not in state.get("chats", []):
                     return response("400 Bad Request","Select an available linked conversation")
                 if selection.get("chat") != chat:
-                    write_selection(runtime/"selection.json", {"chat":chat,"enabled_at":int(time.time())})
+                    with imports_lock:
+                        write_selection(runtime/"selection.json", {"chat":chat,"enabled_at":int(time.time())})
+                        (runtime/"imports.json").unlink(missing_ok=True)
             elif path == "/rename":
                 chat = fields.get("chat", [""])[0]
                 name = fields.get("name", [""])[0].strip()
@@ -216,12 +335,14 @@ def create_app(password=None, runtime=None):
                     aliases.pop(chat, None)
                 write_selection(runtime/"aliases.json",aliases)
             else:
-                write_selection(runtime/"selection.json",{})
+                with imports_lock:
+                    write_selection(runtime/"selection.json",{})
+                    (runtime/"imports.json").unlink(missing_ok=True)
             return response("303 See Other",extra=[("Location","/")])
         if path == "/" and method == "GET":
             show = parse_qs(env.get("QUERY_STRING","")).get("filter",["all"])[0]
             if show not in FILTERS:
                 show = "all"
-            return response("200 OK",document(state,selection,show,csrf,aliases),"text/html; charset=utf-8")
+            return response("200 OK",document(state,selection,show,csrf,aliases,imports),"text/html; charset=utf-8")
         return response("404 Not Found","Not found")
     return app

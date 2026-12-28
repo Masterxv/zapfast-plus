@@ -23,3 +23,8 @@ The web process remains available if the WhatsApp bridge stops. Unexpected bridg
 For continuous service, check **Settings → Deploy → Serverless** in Railway and disable it if your plan permits; redeploy for the change to apply. Railway's sleep is separate from the bridge supervisor. The Free plan may require serverless sleep. Attach a private volume at /data to preserve your linked-device session across restarts. No artificial traffic is sent to bypass provider sleep.
 
 Conversation selectors use available synced contact names, the linked account's name for self-chat, and group subjects. If a name has not synced, select the conversation and enter a custom name. Custom names are kept for the current deployment session only. A conversation ID remains the internal selection key; renaming does not change the filter.
+
+
+## Local number file import
+
+While linked and with an active conversation, use Upload numbers. TXT supports one international-format number (including +) per line. CSV supports a phone_number (or phone/number/mobile) column, or a one-column list. Uploads are limited to 64 KiB and 30 unique imported numbers in the selected session. Duplicates are normalized and merged; live individual check results take precedence over imported candidates. Import never triggers WhatsApp requests or creates messages. The consent checkbox confirms permission to store contacts, not independent verification of consent. Imported candidates remain Detected until an existing permitted individual check supplies a result. The Clear uploaded list button removes the local imported candidates, not WhatsApp messages. Imports are cleared on conversation change, Stop, unlink or container startup. No original file or raw message is retained.
