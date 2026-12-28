@@ -110,6 +110,18 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("12025550101",page)
         self.assertNotIn("12025550102",page)
         self.assertEqual(rows_for(state,{"chat":"test@g.us","enabled_at":4}),[])
+    def test_detected_numbers_are_not_registration_results(self):
+        self.write("selection.json", {"chat":"test@g.us","enabled_at":3})
+        self.write("state.json", {"connection":"Linked","selected":"test@g.us","selected_at":3,"entries":[
+            {"number":"12025550100","status":"detected"},
+            {"number":"12025550101","status":"registered"},
+        ]})
+        page = self.call(query="filter=detected")["body"]
+        self.assertIn("12025550100",page)
+        self.assertIn("Detected (not checked)",page)
+        self.assertNotIn("12025550101",page)
+        self.assertNotIn("12025550100",self.call(query="filter=registered")["body"])
+
     def test_escapes_and_no_lookup_route(self):
         self.write("state.json",{"connection":"<script>alert(1)</script>","chats":[]})
         self.assertNotIn("<script>",self.call()["body"])

@@ -20,7 +20,7 @@ header{display:flex;justify-content:space-between;align-items:center;gap:12px;ma
 h1{font-size:clamp(1.5rem,4vw,2.2rem);margin:0}h2{font-size:1.1rem;margin:0 0 12px}
 small,p{color:#aabbd0;line-height:1.6}section{padding:22px;margin:16px 0;background:#152235;border:1px solid #2e4159;border-radius:16px}
 .status{padding:7px 12px;border-radius:20px;background:#233650;white-space:nowrap}
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:18px 0}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
 .stat{background:#192c43;border:1px solid #2e4159;border-radius:12px;padding:14px}
 .stat strong{display:block;font-size:1.65rem;margin-top:6px}.green{color:#72e5a8}.red{color:#ff9c9c}.amber{color:#f7d68b}
 form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}button,select,input[type=text]{padding:11px 14px;background:#243b58;color:#fff;border:1px solid #426082;border-radius:8px;font:inherit}
@@ -29,10 +29,10 @@ nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:15px}nav a{padding:8px 13p
 nav a.active{background:#3566a5;color:white}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px 8px;border-bottom:1px solid #2b3e56}th{font-size:.8rem;color:#aabbd0}
 .qr{background:white;padding:12px;border-radius:12px;width:220px;height:220px;display:block;margin:18px auto}
 .empty{padding:25px 0;text-align:center;color:#aabbd0}footer{color:#aabbd0;font-size:.85rem;padding:8px 0}
-@media(max-width:560px){main{padding:20px 12px}section{padding:15px}.grid{gap:6px}.stat{padding:8px}.stat strong{font-size:1.3rem}th:last-child,td:last-child{display:none}}
+@media(max-width:560px){main{padding:20px 12px}section{padding:15px}.grid{grid-template-columns:repeat(2,1fr);gap:6px}.stat{padding:8px}.stat strong{font-size:1.3rem}th:last-child,td:last-child{display:none}}
 """
-FILTERS = ("all", "registered", "unregistered", "unknown", "pending")
-LABELS = {"registered":"Registered","unregistered":"Unregistered","unknown":"Unknown","pending":"Pending"}
+FILTERS = ("all", "registered", "unregistered", "unknown", "pending", "detected")
+LABELS = {"registered":"Registered","unregistered":"Unregistered","unknown":"Unknown","pending":"Pending","detected":"Detected (not checked)"}
 
 def read_json(path, fallback):
     try:
@@ -112,8 +112,8 @@ def document(state, selection, show, csrf, aliases=None):
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="12"><title>Personal number dashboard</title><style>{STYLES}</style></head><body><main>
 <header><div><h1>Number dashboard</h1><small>Your linked account</small></div><span class="status">{safe(conn)}</span></header>
 <section><h2>WhatsApp connection</h2>{qr}{connection_controls}<p>Pair your own account. To disconnect permanently, remove the companion from Linked devices on your phone.</p></section>
-<section><h2>Conversation</h2><p>Your own WhatsApp conversation (Message yourself) is selected automatically after linking. Send one international-format phone number per message from your phone. To switch to another conversation, send a message there first, then select it here.</p>{chat_form}<p>New outgoing messages only. Six checks per hour; uncertain responses remain Unknown.</p></section>
-<div class="grid"><div class="stat">Registered<strong class="green">{counts["registered"]}</strong></div><div class="stat">Unregistered<strong class="red">{counts["unregistered"]}</strong></div><div class="stat">Unknown / pending<strong class="amber">{counts["unknown"]+counts["pending"]}</strong></div></div>
+<section><h2>Conversation</h2><p>Your own WhatsApp conversation (Message yourself) is selected automatically after linking. Send multiple international-format numbers on separate lines to detect them and remove duplicates. To check registration for a contact you have permission to verify, send that number alone in a separate message. To switch to another conversation, send a message there first, then select it here.</p>{chat_form}<p>New outgoing messages only. Multiline detection is local, not a registration check. Six individual checks per hour; uncertain responses remain Unknown.</p></section>
+<div class="grid"><div class="stat">Registered<strong class="green">{counts["registered"]}</strong></div><div class="stat">Unregistered<strong class="red">{counts["unregistered"]}</strong></div><div class="stat">Unknown / pending<strong class="amber">{counts["unknown"]+counts["pending"]}</strong></div><div class="stat">Detected<strong>{counts["detected"]}</strong></div></div>
 <section><h2>Numbers</h2><nav>{tabs}</nav><table><thead><tr><th>Phone number</th><th>Status</th><th>Updated</th></tr></thead><tbody>{table}</tbody></table></section>
 <footer>Private session · No raw message archive · Results refresh automatically.</footer></main></body></html>'''
 

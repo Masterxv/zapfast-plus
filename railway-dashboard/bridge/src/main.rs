@@ -82,6 +82,36 @@ impl State {
         jid.to_owned()
     }
 
+    // Collect candidates locally; a multi-line message never triggers network lookups.
+    fn detect_numbers(&mut self, numbers: Vec<String>, time: i64) {
+        for number in numbers {
+            if self.entries.len() >= MAX_RESULTS { break; }
+            if !self.entries.iter().any(|row| row.number == number) {
+                self.entries.push(Entry { number, status: "detected".into(), checked_at: time });
+            }
+        }
+    }
+
+    fn prepare_single_check(&mut self, number: &str, time: i64) -> bool {
+        let found = self.entries.iter().position(|row| row.number == number);
+        if let Some(index) = found {
+            if self.entries[index].status != "detected" { return false; }
+        } else if self.entries.len() >= MAX_RESULTS {
+            return false;
+        }
+        self.attempts.retain(|t| *t > time - 3600);
+        let allowed = self.attempts.len() < MAX_CHECKS_PER_HOUR;
+        let status = if allowed { "pending" } else { "unknown" };
+        let entry = Entry { number: number.to_owned(), status: status.into(), checked_at: time };
+        if let Some(index) = found {
+            self.entries[index] = entry;
+        } else {
+            self.entries.push(entry);
+        }
+        if allowed { self.attempts.push_back(time); }
+        allowed
+    }
+
     fn discover_chat(&mut self, jid: &str) -> bool {
         if self.chats.iter().any(|chat| chat == jid) || self.chats.len() >= 20 {
             return false;
@@ -114,8 +144,7 @@ fn write_state(path: &Path, state: &State) -> io::Result<()> {
     fs::rename(temporary, path)
 }
 
-// Only a single, international-format number, explicitly written by the
-// account owner as the entire message. No arbitrary lists or generated numbers.
+// Strict international-format number, written as an entire line or message.
 fn one_phone(text: &str) -> Option<String> {
     let tail = text.trim().strip_prefix('+')?;
     if !tail.chars().all(|c| c.is_ascii_digit() || [' ', '-', '(', ')'].contains(&c)) {
@@ -126,6 +155,23 @@ fn one_phone(text: &str) -> Option<String> {
         return None;
     }
     Some(digits)
+}
+
+// Detect only whole number lines, normalizing and deduplicating locally.
+fn phone_lines(text: &str) -> Vec<String> {
+    if text.len() > 8192 || text.lines().filter(|line| !line.trim().is_empty()).take(2).count() < 2 {
+        return Vec::new();
+    }
+    let mut numbers = Vec::new();
+    for line in text.lines().take(128) {
+        if let Some(number) = one_phone(line) {
+            if !numbers.contains(&number) {
+                numbers.push(number);
+                if numbers.len() == MAX_RESULTS { break; }
+            }
+        }
+    }
+    numbers
 }
 
 fn read_selection(path: &Path) -> Option<Selection> {
@@ -288,7 +334,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 }
                 let selection = read_selection(&config);
-                let number = ctx.message.text_content().and_then(|s| one_phone(&s));
+                let text = ctx.message.text_content();
+                let number = text.as_ref().and_then(|s| one_phone(s));
                 {
                     let mut state = shared.lock().unwrap();
                     if state.connection != "Linked" { return; }
@@ -297,17 +344,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if state.selected.as_deref() != Some(jid.as_str()) || timestamp < state.selected_at {
                         return;
                     }
-                    let Some(ref number) = number else { return; };
-                    if state.entries.len() >= MAX_RESULTS || state.entries.iter().any(|r| &r.number == number) { return; }
-                    state.attempts.retain(|t| *t > time - 3600);
-                    if state.attempts.len() >= MAX_CHECKS_PER_HOUR {
-                        state.entries.push(Entry { number: number.clone(), status: "unknown".into(), checked_at: time });
-                        let _ = write_state(&path, &state);
+                    let Some(ref number) = number else {
+                        if let Some(text) = text.as_ref() {
+                            state.detect_numbers(phone_lines(text), time);
+                            let _ = write_state(&path, &state);
+                        }
                         return;
-                    }
-                    state.attempts.push_back(time);
-                    state.entries.push(Entry { number: number.clone(), status: "pending".into(), checked_at: time });
+                    };
+                    let allowed = state.prepare_single_check(number, time);
                     let _ = write_state(&path, &state);
+                    if !allowed { return; }
                 }
                 let number = number.expect("number checked before lookup");
                 let status = match tokio::time::timeout(
@@ -380,6 +426,40 @@ mod tests {
         state.remember_name("1234@lid", "Other push name", false);
         assert_eq!(state.chat_names.get("1234@lid").map(String::as_str), Some("Test contact"));
     }
+    #[test]
+    fn multiline_detection_normalizes_deduplicates_and_never_checks() {
+        let mut state = State::default();
+        let text = "+1 (202) 555-0100\r\n+12025550100\n\n+442079460000\ninvalid\n+0123456789";
+        let numbers = phone_lines(text);
+        assert_eq!(numbers, vec!["12025550100", "442079460000"]);
+        assert!(phone_lines("+12025550100").is_empty());
+        state.detect_numbers(numbers.clone(), 100);
+        state.detect_numbers(numbers, 101);
+        assert_eq!(state.entries.len(), 2);
+        assert!(state.entries.iter().all(|row| row.status == "detected"));
+        assert!(state.attempts.is_empty());
+        // Resending one permissioned contact as a standalone message uses the existing check path.
+        assert!(state.prepare_single_check("12025550100", 102));
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.entries[0].status, "pending");
+        assert!(!state.prepare_single_check("12025550100", 103));
+        assert_eq!(state.attempts.len(), 1);
+    }
+
+    #[test]
+    fn detected_rows_respect_capacity_and_existing_check_limit() {
+        let mut state = State::default();
+        state.detect_numbers((0..MAX_RESULTS+5).map(|i| format!("1202555{i:04}")).collect(), 100);
+        assert_eq!(state.entries.len(), MAX_RESULTS);
+        for i in 0..MAX_CHECKS_PER_HOUR {
+            assert!(state.prepare_single_check(&format!("1202555{i:04}"), 101));
+        }
+        assert!(!state.prepare_single_check("12025550006", 101));
+        assert_eq!(state.entries[6].status, "unknown");
+        assert_eq!(state.attempts.len(), MAX_CHECKS_PER_HOUR);
+        assert!(!state.prepare_single_check("442079460000", 102));
+    }
+
     #[test]
     fn accepts_only_single_international_number() {
         assert_eq!(one_phone("+1 (202) 555-0100").as_deref(), Some("12025550100"));
