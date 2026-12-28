@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     env, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::types::events::{Event, EventKind};
 
 const MAX_RESULTS: usize = 30;
 const MAX_CHECKS_PER_HOUR: usize = 6;
@@ -24,11 +25,45 @@ struct State {
     qr: Option<String>,
     qr_until: i64,
     chats: Vec<String>,
+    chat_names: BTreeMap<String, String>,
+    #[serde(skip)]
+    known_names: BTreeMap<String, String>,
     selected: Option<String>,
     selected_at: i64,
     entries: Vec<Entry>,
     #[serde(skip)]
     attempts: VecDeque<i64>,
+}
+
+impl State {
+    fn remember_name(&mut self, jid: &str, name: &str, replace: bool) {
+        if !(jid.ends_with("@lid") || jid.ends_with("@s.whatsapp.net") || jid.ends_with("@g.us")) {
+            return;
+        }
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+        if name.is_empty() {
+            return;
+        }
+        if (replace || !self.known_names.contains_key(jid))
+            && (self.known_names.contains_key(jid) || self.known_names.len() < 5000)
+        {
+            self.known_names.insert(jid.to_owned(), name.clone());
+            if self.chats.iter().any(|chat| chat == jid) {
+                self.chat_names.insert(jid.to_owned(), name);
+            }
+        }
+    }
+
+    fn discover_chat(&mut self, jid: &str) -> bool {
+        if self.chats.iter().any(|chat| chat == jid) || self.chats.len() >= 20 {
+            return false;
+        }
+        self.chats.push(jid.to_owned());
+        if let Some(name) = self.known_names.get(jid) {
+            self.chat_names.insert(jid.to_owned(), name.clone());
+        }
+        true
+    }
 }
 
 #[derive(Deserialize)]
@@ -93,6 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = SqliteStore::open(session_path.to_string_lossy().as_ref()).await?;
     let (qr_state, qr_path) = (shared.clone(), state_path.clone());
     let (connected_state, connected_path) = (shared.clone(), state_path.clone());
+    let (name_state, name_path) = (shared.clone(), state_path.clone());
     let (logout_state, logout_path, logout_config) = (shared.clone(), state_path.clone(), selection_path.clone());
     let (msg_state, msg_path, config_path) = (shared.clone(), state_path.clone(), selection_path.clone());
 
@@ -108,11 +144,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = write_state(&path, &state);
             }
         })
-        .on_connected(move |_| {
+        .on_event_for(&[EventKind::ContactUpdate], move |event, _| {
+            let (shared, path) = (name_state.clone(), name_path.clone());
+            async move {
+                if let Event::ContactUpdate(update) = &*event {
+                    let Some(name) = update.action.full_name.as_deref().filter(|s| !s.trim().is_empty())
+                        .or_else(|| update.action.first_name.as_deref()) else { return; };
+                    let mut state = shared.lock().unwrap();
+                    if state.connection == "Unlinked" { return; }
+                    state.remember_name(&update.jid.to_string(), name, true);
+                    if let Some(lid) = update.action.lid_jid.as_deref() {
+                        state.remember_name(lid, name, true);
+                    }
+                    if let Some(pn) = update.action.pn_jid.as_deref() {
+                        state.remember_name(pn, name, true);
+                    }
+                    if !state.chats.is_empty() {
+                        let _ = write_state(&path, &state);
+                    }
+                }
+            }
+        })
+        .on_connected(move |client| {
             let (state, path) = (connected_state.clone(), connected_path.clone());
             async move {
                 let mut state = state.lock().unwrap();
                 state.connection = "Linked".into();
+                let own_name = client.push_name();
+                let own_label = if own_name.trim().is_empty() { "You".to_owned() } else { format!("{own_name} (You)") };
+                for jid in [client.pn(), client.lid()].into_iter().flatten() {
+                    state.remember_name(&jid.to_string(), &own_label, true);
+                }
                 state.qr = None;
                 state.qr_until = 0;
                 let _ = write_state(&path, &state);
@@ -126,6 +188,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.connection = "Unlinked".into();
                 state.qr = None;
                 state.chats.clear();
+                state.chat_names.clear();
+                state.known_names.clear();
                 state.entries.clear();
                 state.selected = None;
                 let _ = write_state(&path, &state);
@@ -134,22 +198,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .on_message(move |ctx| {
             let (shared, path, config) = (msg_state.clone(), msg_path.clone(), config_path.clone());
             async move {
-                // Ignore incoming messages, old history and non-chat events.
+                // Only fresh outgoing messages are eligible for registration checks.
                 let timestamp = ctx.info.timestamp.as_secs();
                 let time = now();
-                if !ctx.info.source.is_from_me || timestamp < time - 120 || timestamp > time + 60 {
+                if timestamp < time - 120 || timestamp > time + 60 {
                     return;
                 }
                 let jid = ctx.info.source.chat.to_string();
                 if !jid.ends_with("@s.whatsapp.net") && !jid.ends_with("@lid") && !jid.ends_with("@g.us") {
                     return;
                 }
+                if !ctx.info.source.is_from_me {
+                    // A direct correspondent's push name is only a label, never their message text.
+                    if !jid.ends_with("@g.us") {
+                        let mut state = shared.lock().unwrap();
+                        if state.connection == "Linked" && state.chats.contains(&jid) {
+                            state.remember_name(&jid, &ctx.info.push_name, false);
+                            let _ = write_state(&path, &state);
+                        }
+                    }
+                    return;
+                }
+                let newly_discovered = {
+                    let mut state = shared.lock().unwrap();
+                    if state.connection != "Linked" { return; }
+                    let new_chat = state.discover_chat(&jid);
+                    if new_chat { let _ = write_state(&path, &state); }
+                    new_chat
+                };
+                if newly_discovered && jid.ends_with("@g.us") {
+                    // Fetch only the title of a group the owner has just used.
+                    let (shared, path, client, group, id) = (shared.clone(), path.clone(), ctx.client.clone(), ctx.info.source.chat.clone(), jid.clone());
+                    tokio::spawn(async move {
+                        if let Ok(Ok(metadata)) = tokio::time::timeout(Duration::from_secs(10), client.groups().fetch_metadata(&group)).await {
+                            if let Some(subject) = metadata.subject {
+                                let mut state = shared.lock().unwrap();
+                                if state.connection == "Linked" && state.chats.contains(&id) {
+                                    state.remember_name(&id, &subject, true);
+                                    let _ = write_state(&path, &state);
+                                }
+                            }
+                        }
+                    });
+                }
                 let selection = read_selection(&config);
                 let number = ctx.message.text_content().and_then(|s| one_phone(&s));
                 {
                     let mut state = shared.lock().unwrap();
                     if state.connection != "Linked" { return; }
-                    if !state.chats.contains(&jid) && state.chats.len() < 20 { state.chats.push(jid.clone()); }
                     select(&mut state, selection.as_ref());
                     let _ = write_state(&path, &state);
                     if state.selected.as_deref() != Some(jid.as_str()) || timestamp < state.selected_at {
@@ -202,6 +298,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn names_do_not_change_chat_ids() {
+        let mut state = State::default();
+        state.remember_name("1234@lid", "Test contact", true);
+        assert!(state.discover_chat("1234@lid"));
+        assert_eq!(state.chats[0], "1234@lid");
+        assert_eq!(state.chat_names.get("1234@lid").map(String::as_str), Some("Test contact"));
+        state.remember_name("1234@lid", "Other push name", false);
+        assert_eq!(state.chat_names.get("1234@lid").map(String::as_str), Some("Test contact"));
+    }
     #[test]
     fn accepts_only_single_international_number() {
         assert_eq!(one_phone("+1 (202) 555-0100").as_deref(), Some("12025550100"));

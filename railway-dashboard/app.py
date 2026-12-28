@@ -23,7 +23,7 @@ small,p{color:#aabbd0;line-height:1.6}section{padding:22px;margin:16px 0;backgro
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:18px 0}
 .stat{background:#192c43;border:1px solid #2e4159;border-radius:12px;padding:14px}
 .stat strong{display:block;font-size:1.65rem;margin-top:6px}.green{color:#72e5a8}.red{color:#ff9c9c}.amber{color:#f7d68b}
-form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}button,select{padding:11px 14px;background:#243b58;color:#fff;border:1px solid #426082;border-radius:8px;font:inherit}
+form{display:flex;gap:10px;flex-wrap:wrap;align-items:center}button,select,input[type=text]{padding:11px 14px;background:#243b58;color:#fff;border:1px solid #426082;border-radius:8px;font:inherit}
 button{cursor:pointer;background:#3566a5}a{color:#bfdbff;text-decoration:none}
 nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:15px}nav a{padding:8px 13px;background:#1e324d;border-radius:8px}
 nav a.active{background:#3566a5;color:white}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px 8px;border-bottom:1px solid #2b3e56}th{font-size:.8rem;color:#aabbd0}
@@ -62,7 +62,20 @@ def rows_for(state, selection):
 def safe(text):
     return html.escape(str(text), quote=True)
 
-def document(state, selection, show, csrf):
+def chat_label(chat, state, aliases):
+    names = state.get("chat_names", {})
+    alias = aliases.get(chat) if isinstance(aliases, dict) else None
+    synced = names.get(chat) if isinstance(names, dict) else None
+    if isinstance(alias, str) and alias.strip():
+        return alias
+    if isinstance(synced, str) and synced.strip():
+        return synced
+    suffix = chat.split("@", 1)[0][-4:]
+    kind = "Group" if chat.endswith("@g.us") else "Conversation"
+    return f"{kind} ending {suffix}"
+
+def document(state, selection, show, csrf, aliases=None):
+    aliases = aliases or {}
     conn = str(state.get("connection", "Starting"))
     rows = rows_for(state, selection)
     counts = {key: sum(r["status"] == key for r in rows) for key in LABELS}
@@ -83,10 +96,13 @@ def document(state, selection, show, csrf):
         qr = '<img class="qr" src="/qr" alt="WhatsApp linked device QR code"><p>On your phone, open WhatsApp → Linked devices → Link a device. Scan this QR code.</p>'
     selected = selection.get("chat", "")
     chats = state.get("chats", [])
-    options = "".join(f'<option value="{safe(chat)}" {"selected" if selected == chat else ""}>{safe(chat)}</option>' for chat in chats if isinstance(chat, str))
+    options = "".join(f'<option value="{safe(chat)}" {"selected" if selected == chat else ""}>{safe(chat_label(chat,state,aliases))}</option>' for chat in chats if isinstance(chat, str))
     chat_form = f'<form method="post" action="/select"><input type="hidden" name="csrf" value="{safe(csrf)}"><select name="chat" required><option value="">Select a conversation</option>{options}</select><button type="submit">Start / change</button></form>'
     if selected:
-        chat_form += f'<p>Active: {safe(selected)}</p><form method="post" action="/stop"><input type="hidden" name="csrf" value="{safe(csrf)}"><button type="submit">Stop filtering</button></form>'
+        chat_form += f'<p>Active: {safe(chat_label(selected,state,aliases))}</p><form method="post" action="/stop"><input type="hidden" name="csrf" value="{safe(csrf)}"><button type="submit">Stop filtering</button></form>'
+        if selected in chats:
+            current_name = aliases.get(selected, "")
+            chat_form += f'<form method="post" action="/rename"><input type="hidden" name="csrf" value="{safe(csrf)}"><input type="hidden" name="chat" value="{safe(selected)}"><input type="text" name="name" maxlength="80" value="{safe(current_name)}" placeholder="Custom conversation name" aria-label="Custom conversation name"><button type="submit">Save name</button></form>'
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="12"><title>Personal number dashboard</title><style>{STYLES}</style></head><body><main>
 <header><div><h1>Number dashboard</h1><small>Your linked account</small></div><span class="status">{safe(conn)}</span></header>
 <section><h2>WhatsApp connection</h2>{qr}<p>Pair your own account. To disconnect permanently, remove the companion from Linked devices on your phone.</p></section>
@@ -150,6 +166,7 @@ def create_app(password=None, runtime=None):
             return response("401 Unauthorized","Authentication required",extra=[("WWW-Authenticate",'Basic realm="Personal number dashboard", charset="UTF-8"')])
         state = read_json(runtime/"state.json", {})
         selection = read_json(runtime/"selection.json", {})
+        aliases = read_json(runtime/"aliases.json", {})
         if path == "/qr" and method == "GET":
             if state.get("connection") != "Pairing" or state.get("qr_until", 0) <= time.time() or not isinstance(state.get("qr"), str):
                 return response("404 Not Found","No active QR")
@@ -159,7 +176,7 @@ def create_app(password=None, runtime=None):
             output = io.BytesIO()
             image.save(output)
             return response("200 OK",output.getvalue(),"image/svg+xml")
-        if path in ("/select","/stop") and method == "POST":
+        if path in ("/select","/stop","/rename") and method == "POST":
             try:
                 length = int(env.get("CONTENT_LENGTH", "0"))
                 if not 0 < length <= 4096:
@@ -176,6 +193,18 @@ def create_app(password=None, runtime=None):
                     return response("400 Bad Request","Select an available linked conversation")
                 if selection.get("chat") != chat:
                     write_selection(runtime/"selection.json", {"chat":chat,"enabled_at":int(time.time())})
+            elif path == "/rename":
+                chat = fields.get("chat", [""])[0]
+                name = fields.get("name", [""])[0].strip()
+                if state.get("connection") != "Linked" or chat != selection.get("chat") or chat not in state.get("chats", []):
+                    return response("400 Bad Request","Select an available linked conversation")
+                if len(name) > 80 or any(ord(char) < 32 or ord(char) == 127 for char in name):
+                    return response("400 Bad Request","Invalid conversation name")
+                if name:
+                    aliases[chat] = name
+                else:
+                    aliases.pop(chat, None)
+                write_selection(runtime/"aliases.json",aliases)
             else:
                 write_selection(runtime/"selection.json",{})
             return response("303 See Other",extra=[("Location","/")])
@@ -183,6 +212,6 @@ def create_app(password=None, runtime=None):
             show = parse_qs(env.get("QUERY_STRING","")).get("filter",["all"])[0]
             if show not in FILTERS:
                 show = "all"
-            return response("200 OK",document(state,selection,show,csrf),"text/html; charset=utf-8")
+            return response("200 OK",document(state,selection,show,csrf,aliases),"text/html; charset=utf-8")
         return response("404 Not Found","Not found")
     return app

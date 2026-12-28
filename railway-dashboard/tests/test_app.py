@@ -58,6 +58,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root/"selection.json").read_text())["chat"],"test@g.us")
         self.assertEqual(self.call("/stop",method="POST",fields={"csrf":token})["status"],"303 See Other")
         self.assertEqual(json.loads((self.root/"selection.json").read_text()),{})
+    def test_conversation_names_and_rename(self):
+        internal_id = "12345678901234@lid"
+        self.write("state.json",{"connection":"Linked","chats":[internal_id,"123@g.us"],"chat_names":{internal_id:"Alice & Bob"}})
+        self.write("selection.json",{"chat":internal_id,"enabled_at":3})
+        page=self.call()["body"]
+        self.assertIn("Alice &amp; Bob",page)
+        self.assertIn("Active: Alice &amp; Bob",page)
+        self.assertIn("Group ending 123",page)
+        self.assertNotIn("Active: "+internal_id,page)
+        token = re.search(r'name="csrf" value="([^"]+)"',page).group(1)
+        self.assertEqual(self.call("/rename",method="POST",fields={"chat":"other@lid","name":"Other","csrf":token})["status"],"400 Bad Request")
+        self.assertEqual(self.call("/rename",method="POST",fields={"chat":internal_id,"name":"My contact","csrf":token})["status"],"303 See Other")
+        self.assertIn("Active: My contact",self.call()["body"])
+        self.assertEqual(json.loads((self.root/"selection.json").read_text())["chat"],internal_id)
+        self.assertEqual(self.call("/rename",method="POST",fields={"chat":internal_id,"name":"","csrf":token})["status"],"303 See Other")
+        self.assertIn("Active: Alice &amp; Bob",self.call()["body"])
     def test_filter_and_scope(self):
         self.write("selection.json",{"chat":"test@g.us","enabled_at":3})
         state={"connection":"Linked","selected":"test@g.us","selected_at":3,"entries":[{"number":"12025550100","status":"registered"},{"number":"12025550101","status":"unregistered"},{"number":"12025550102","status":"unknown"}]}

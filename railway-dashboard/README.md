@@ -21,3 +21,5 @@ Open the website, sign in with username `admin` and your password, and scan the 
 The web process remains available if the WhatsApp bridge stops. Unexpected bridge exits are retried up to three times with a short increasing delay. An explicit unlink is not retried. If retries are exhausted, the dashboard stays online and reports Bridge stopped; inspect the deployment log and redeploy after fixing the cause.
 
 For continuous service, check **Settings → Deploy → Serverless** in Railway and disable it if your plan permits; redeploy for the change to apply. Railway's sleep is separate from the bridge supervisor. The Free plan may require serverless sleep. Attach a private volume at /data to preserve your linked-device session across restarts. No artificial traffic is sent to bypass provider sleep.
+
+Conversation selectors use available synced contact names, the linked account's name for self-chat, and group subjects. If a name has not synced, select the conversation and enter a custom name. Custom names are kept for the current deployment session only. A conversation ID remains the internal selection key; renaming does not change the filter.
