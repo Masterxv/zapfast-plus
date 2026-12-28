@@ -37,15 +37,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.call()["headers"]["Cache-Control"],"no-store")
     def test_fail_closed_password(self):
         with self.assertRaises(RuntimeError):
-            create_app("abc",self.root,access_key="")
-        with self.assertRaises(RuntimeError):
-            create_app("1234",self.root,access_key="")
-    def test_short_password_with_access_key(self):
-        key = "random-key_" + "x" * 24
-        self.app = create_app("1234",self.root,access_key=key)
-        self.auth = "Basic " + base64.b64encode((key+":1234").encode()).decode()
+            create_app("abc",self.root)
+    def test_four_character_admin_password(self):
+        self.app = create_app("a7X9",self.root)
+        self.auth = "Basic " + base64.b64encode(b"admin:a7X9").decode()
         self.assertEqual(self.call()["status"],"200 OK")
-        self.auth = "Basic " + base64.b64encode(b"admin:1234").decode()
+        self.auth = "Basic " + base64.b64encode(b"other:a7X9").decode()
         self.assertEqual(self.call()["status"],"401 Unauthorized")
     def test_failed_login_cooldown(self):
         self.auth = "Basic " + base64.b64encode(b"admin:wrong").decode()

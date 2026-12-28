@@ -2,16 +2,11 @@
 set -eu
 umask 077
 password="${DASHBOARD_PASSWORD:-}"
-access_key="${DASHBOARD_ACCESS_KEY:-}"
 if [ "${#password}" -lt 4 ]; then
   echo 'Set DASHBOARD_PASSWORD to at least four characters' >&2
   exit 1
 fi
-if [ "${#password}" -lt 20 ] && [ "${#access_key}" -lt 24 ]; then
-  echo 'A short password requires a random DASHBOARD_ACCESS_KEY of at least 24 characters' >&2
-  exit 1
-fi
-unset password access_key
+unset password
 mkdir -p "$DASHBOARD_RUNTIME" "$DASHBOARD_DATA"
 chmod 700 "$DASHBOARD_RUNTIME" "$DASHBOARD_DATA"
 rm -f "$DASHBOARD_RUNTIME/state.json" "$DASHBOARD_RUNTIME/selection.json"
