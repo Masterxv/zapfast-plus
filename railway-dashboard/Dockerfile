@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-cert
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py start.sh ./
+COPY app.py start.sh supervisor.py ./
 COPY --from=bridge /build/target/release/personal-number-bridge /usr/local/bin/personal-number-bridge
 ENV DASHBOARD_RUNTIME=/run/number-dashboard DASHBOARD_DATA=/data
 EXPOSE 8080

@@ -9,3 +9,4 @@
 !railway-dashboard/requirements.txt
 !railway-dashboard/app.py
 !railway-dashboard/start.sh
+!railway-dashboard/supervisor.py

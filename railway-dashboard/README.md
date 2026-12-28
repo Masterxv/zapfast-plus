@@ -15,3 +15,9 @@ Open the website, sign in with username `admin` and your password, and scan the 
 
 ## Test locally
 `python -m unittest discover -s tests` from this directory. The bridge has its own Rust manifest and tests. Docker builds both components. No live WhatsApp test is performed in CI; QR linking and registration behaviour require your own authorized account.
+
+## Runtime reliability
+
+The web process remains available if the WhatsApp bridge stops. Unexpected bridge exits are retried up to three times with a short increasing delay. An explicit unlink is not retried. If retries are exhausted, the dashboard stays online and reports Bridge stopped; inspect the deployment log and redeploy after fixing the cause.
+
+For continuous service, check **Settings → Deploy → Serverless** in Railway and disable it if your plan permits; redeploy for the change to apply. Railway's sleep is separate from the bridge supervisor. The Free plan may require serverless sleep. Attach a private volume at /data to preserve your linked-device session across restarts. No artificial traffic is sent to bypass provider sleep.

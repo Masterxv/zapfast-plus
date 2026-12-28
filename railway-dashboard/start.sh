@@ -10,10 +10,4 @@ unset password
 mkdir -p "$DASHBOARD_RUNTIME" "$DASHBOARD_DATA"
 chmod 700 "$DASHBOARD_RUNTIME" "$DASHBOARD_DATA"
 rm -f "$DASHBOARD_RUNTIME/state.json" "$DASHBOARD_RUNTIME/selection.json"
-personal-number-bridge &
-bridge=$!
-gunicorn --workers 1 --threads 4 --bind "0.0.0.0:${PORT:-8080}" 'app:create_app()' &
-web=$!
-trap 'kill "$bridge" "$web" 2>/dev/null || true; wait || true' EXIT
-trap 'exit 0' TERM INT
-wait -n "$bridge" "$web"
+exec python /app/supervisor.py

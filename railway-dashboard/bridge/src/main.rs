@@ -191,7 +191,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build().await?;
     bot.run().await;
     let mut state = shared.lock().unwrap();
-    state.connection = "Disconnected".into();
+    if state.connection != "Unlinked" {
+        state.connection = "Disconnected".into();
+    }
     state.qr = None;
     let _ = write_state(&state_path, &state);
     Ok(())
