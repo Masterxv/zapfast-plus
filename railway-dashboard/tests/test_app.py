@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from urllib.parse import urlencode
 
-from app import create_app, rows_for, import_numbers
+from app import create_app, rows_for, import_numbers, result_page, MAX_IMPORTED
 
 class DashboardTests(unittest.TestCase):
     def setUp(self):
@@ -130,7 +130,35 @@ class DashboardTests(unittest.TestCase):
             import_numbers("contacts.exe",b"+12025550100")
         with self.assertRaises(ValueError):
             import_numbers("contacts.csv",b"name,status\nAlice,registered")
-        self.assertEqual(len(import_numbers("many.txt", "\n".join("+1202555%04d" % i for i in range(35)).encode())),30)
+        self.assertEqual(len(import_numbers("many.txt", "\n".join("+1202555%04d" % i for i in range(35)).encode())),35)
+
+    def test_large_local_import_and_pagination(self):
+        # Synthetic fixtures exercise local processing only; no requests are sent.
+        fixture = ["+" + str(10000000+i) for i in range(MAX_IMPORTED)]
+        payload = ("\n".join(fixture + fixture[:50])).encode()
+        numbers = import_numbers("large.txt",payload)
+        self.assertEqual(len(numbers),MAX_IMPORTED)
+        csv_numbers = import_numbers("large.csv",("phone_number\n"+"\n".join(fixture + fixture[:50])).encode())
+        self.assertEqual(csv_numbers,numbers)
+        selection = {"chat":"self@lid","enabled_at":3}
+        imports = {**selection,"numbers":dict.fromkeys(numbers,10)}
+        state = {"connection":"Linked","selected":"self@lid","selected_at":3,"entries":[{"number":numbers[0],"status":"registered"}]}
+        counts, rows, total, page, pages = result_page(state,selection,imports,"all",1)
+        self.assertEqual((total,page,pages),(100000,1,1000))
+        self.assertEqual(counts["registered"],1)
+        self.assertEqual(counts["detected"],99999)
+        self.assertEqual(len(rows),100)
+        self.assertEqual(rows[0]["status"],"registered")
+        self.write("selection.json",selection)
+        self.write("state.json",state)
+        self.write("imports.json",imports)
+        page = self.call(query="filter=detected&page=1000")["body"]
+        self.assertIn("of 99,999",page)
+        self.assertIn("Page 1,000 of 1,000",page)
+        self.assertNotIn('class="green">Registered</td>',page)
+        self.assertLess(page.count("<tr>"),102)
+        with self.assertRaises(ValueError):
+            import_numbers("too-large.txt",payload+b"\n+999999999")
 
     def test_upload_dedup_and_match_existing_status(self):
         self.write("selection.json",{"chat":"self@lid","enabled_at":3})
@@ -173,7 +201,7 @@ class DashboardTests(unittest.TestCase):
     def test_faster_refresh_only_while_dashboard_active(self):
         self.assertIn('src="/refresh.js"',self.call()["body"])
         self.assertIn("Refreshes every 4 seconds",self.call()["body"])
-        self.assertIn('href="/?filter=registered">Refresh now',self.call(query="filter=registered")["body"])
+        self.assertIn('href="/?filter=registered&amp;page=1">Refresh now',self.call(query="filter=registered")["body"])
         script = self.call("/refresh.js")
         self.assertEqual(script["status"],"200 OK")
         self.assertIn("4000",script["body"])
