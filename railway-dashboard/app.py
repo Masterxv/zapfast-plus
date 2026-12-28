@@ -36,9 +36,26 @@ nav a.active{background:#3566a5;color:white}table{width:100%;border-collapse:col
 @media(max-width:560px){main{padding:20px 12px}section{padding:15px}.grid{grid-template-columns:repeat(2,1fr);gap:6px}.stat{padding:8px}.stat strong{font-size:1.3rem}th:last-child,td:last-child{display:none}}
 """
 FILTERS = ("all", "registered", "unregistered", "unknown", "pending", "detected")
+DASHBOARD_REFRESH_MS = 4000
 MAX_UPLOAD_BYTES = 65536
 MAX_IMPORTED = 30
 LABELS = {"registered":"Registered","unregistered":"Unregistered","unknown":"Unknown","pending":"Pending","detected":"Detected (not checked)"}
+
+REFRESH_SCRIPT = """
+(() => {
+  let edited = false;
+  document.addEventListener("input", event => {
+    if (event.target.closest("form")) edited = true;
+  });
+  document.addEventListener("change", event => {
+    if (event.target.closest("form")) edited = true;
+  });
+  window.setInterval(() => {
+    if (document.visibilityState !== "visible" || edited || document.activeElement?.closest("form")) return;
+    window.location.reload();
+  }, REFRESH_INTERVAL);
+})();
+""".replace("REFRESH_INTERVAL", str(DASHBOARD_REFRESH_MS))
 
 def read_json(path, fallback):
     try:
@@ -192,14 +209,14 @@ def document(state, selection, show, csrf, aliases=None, imports=None):
             upload_form += f'<form method="post" action="/clear-upload"><input type="hidden" name="csrf" value="{safe(csrf)}"><button type="submit">Clear uploaded list</button></form>'
     else:
         upload_form = '<p>Link WhatsApp and select a conversation to import numbers into this private session.</p>'
-    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="12"><title>Personal number dashboard</title><style>{STYLES}</style></head><body><main>
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><script src="/refresh.js" defer></script><title>Personal number dashboard</title><style>{STYLES}</style></head><body><main>
 <header><div><h1>Number dashboard</h1><small>Your linked account</small></div><span class="status">{safe(conn)}</span></header>
 <section><h2>WhatsApp connection</h2>{qr}{connection_controls}<p>Pair your own account. To disconnect permanently, remove the companion from Linked devices on your phone.</p></section>
 <section><h2>Conversation</h2><p>Your own WhatsApp conversation (Message yourself) is selected automatically after linking. Send multiple international-format numbers on separate lines to detect them and remove duplicates. To check registration for a contact you have permission to verify, send that number alone in a separate message. To switch to another conversation, send a message there first, then select it here.</p>{chat_form}<p>New outgoing messages only. Multiline detection is local, not a registration check. Six individual checks per hour; uncertain responses remain Unknown.</p></section>
 <section><h2>Upload numbers</h2><p>TXT: one international-format number per line. CSV: a phone_number column. Imported numbers are detected locally; existing individual verification results are matched automatically. No WhatsApp messages are sent or deleted.</p>{upload_form}</section>
 <div class="grid"><div class="stat">Registered<strong class="green">{counts["registered"]}</strong></div><div class="stat">Unregistered<strong class="red">{counts["unregistered"]}</strong></div><div class="stat">Unknown / pending<strong class="amber">{counts["unknown"]+counts["pending"]}</strong></div><div class="stat">Detected<strong>{counts["detected"]}</strong></div></div>
 <section><h2>Numbers</h2><nav>{tabs}</nav><table><thead><tr><th>Phone number</th><th>Status</th><th>Updated</th></tr></thead><tbody>{table}</tbody></table></section>
-<footer>Private session · No raw message archive · Results refresh automatically.</footer></main></body></html>'''
+<footer>Private session · No raw message archive · Refreshes every 4 seconds while active. <a href="/?filter={safe(show)}">Refresh now</a></footer></main></body></html>'''
 
 def create_app(password=None, runtime=None):
     password = os.environ.get("DASHBOARD_PASSWORD", "") if password is None else password
@@ -244,7 +261,7 @@ def create_app(password=None, runtime=None):
             start(code, [("Content-Type",content_type),("Content-Length",str(len(body))),
                          ("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
                          ("X-Frame-Options","DENY"),("Referrer-Policy","no-referrer"),
-                         ("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
+                         ("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"),
                          *extra])
             return [body]
         path, method = env.get("PATH_INFO", "/"), env.get("REQUEST_METHOD","GET")
@@ -255,6 +272,8 @@ def create_app(password=None, runtime=None):
             return response("429 Too Many Requests", "Too many failed sign-ins. Try again later.", extra=[("Retry-After", str(retry_after))])
         if outcome != "ok":
             return response("401 Unauthorized","Authentication required",extra=[("WWW-Authenticate",'Basic realm="Personal number dashboard", charset="UTF-8"')])
+        if path == "/refresh.js" and method == "GET":
+            return response("200 OK",REFRESH_SCRIPT,"application/javascript; charset=utf-8")
         state = read_json(runtime/"state.json", {})
         selection = read_json(runtime/"selection.json", {})
         aliases = read_json(runtime/"aliases.json", {})

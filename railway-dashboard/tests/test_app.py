@@ -170,6 +170,18 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn("12025550101",self.call()["body"])
         self.assertIn("12025550100",self.call()["body"])
 
+    def test_faster_refresh_only_while_dashboard_active(self):
+        self.assertIn('src="/refresh.js"',self.call()["body"])
+        self.assertIn("Refreshes every 4 seconds",self.call()["body"])
+        self.assertIn('href="/?filter=registered">Refresh now',self.call(query="filter=registered")["body"])
+        script = self.call("/refresh.js")
+        self.assertEqual(script["status"],"200 OK")
+        self.assertIn("4000",script["body"])
+        self.assertIn('visibilityState !== "visible"',script["body"])
+        self.assertIn("edited",script["body"])
+        self.assertIn("script-src 'self'",self.call()["headers"]["Content-Security-Policy"])
+        self.assertEqual(self.call("/refresh.js",auth=False)["status"],"401 Unauthorized")
+
     def test_escapes_and_no_lookup_route(self):
         self.write("state.json",{"connection":"<script>alert(1)</script>","chats":[]})
         self.assertNotIn("<script>",self.call()["body"])
