@@ -58,6 +58,16 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root/"selection.json").read_text())["chat"],"test@g.us")
         self.assertEqual(self.call("/stop",method="POST",fields={"csrf":token})["status"],"303 See Other")
         self.assertEqual(json.loads((self.root/"selection.json").read_text()),{})
+    def test_automatic_own_chat_display(self):
+        own = "111122223333@lid"
+        self.write("state.json",{"connection":"Linked","chats":[own],"self_chat":own,"chat_names":{own:"My account (You)"},"selected":own,"selected_at":9})
+        self.write("selection.json",{"chat":own,"enabled_at":9})
+        page = self.call()["body"]
+        self.assertIn("Active: My account (You)",page)
+        self.assertIn("Message yourself",page)
+        token = re.search(r'name="csrf" value="([^"]+)"',page).group(1)
+        self.assertEqual(self.call("/stop",method="POST",fields={"csrf":token})["status"],"303 See Other")
+        self.assertNotIn("Active: My account (You)",self.call()["body"])
     def test_conversation_names_and_rename(self):
         internal_id = "12345678901234@lid"
         self.write("state.json",{"connection":"Linked","chats":[internal_id,"123@g.us"],"chat_names":{internal_id:"Alice & Bob"}})

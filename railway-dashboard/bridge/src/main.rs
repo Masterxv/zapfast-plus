@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
-    env, fs, io,
+    env, fs, io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,6 +25,9 @@ struct State {
     qr: Option<String>,
     qr_until: i64,
     chats: Vec<String>,
+    self_chat: Option<String>,
+    #[serde(skip)]
+    self_ids: Vec<String>,
     chat_names: BTreeMap<String, String>,
     #[serde(skip)]
     known_names: BTreeMap<String, String>,
@@ -54,6 +57,31 @@ impl State {
         }
     }
 
+    fn set_self_chat(&mut self, ids: Vec<String>, label: &str) {
+        self.self_ids = ids;
+        self.self_chat = self.self_ids.first().cloned();
+        if let Some(id) = self.self_chat.clone() {
+            self.remember_name(&id, label, true);
+            if !self.chats.contains(&id) && self.chats.len() >= 20 {
+                if let Some(removed) = self.chats.pop() {
+                    self.chat_names.remove(&removed);
+                }
+            }
+            self.discover_chat(&id);
+            self.chats.retain(|chat| chat == &id || !self.self_ids.contains(chat));
+            self.chats.sort_by_key(|chat| chat != &id);
+        }
+    }
+
+    fn canonical_chat(&self, jid: &str) -> String {
+        if self.self_ids.iter().any(|id| id == jid) {
+            if let Some(id) = &self.self_chat {
+                return id.clone();
+            }
+        }
+        jid.to_owned()
+    }
+
     fn discover_chat(&mut self, jid: &str) -> bool {
         if self.chats.iter().any(|chat| chat == jid) || self.chats.len() >= 20 {
             return false;
@@ -66,7 +94,7 @@ impl State {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Selection {
     chat: String,
     enabled_at: i64,
@@ -104,6 +132,17 @@ fn read_selection(path: &Path) -> Option<Selection> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+// A missing file means a new deployment session. An existing empty record
+// represents an explicit Stop action and must never be overwritten.
+fn default_selection(path: &Path, own_chat: &str, enabled_at: i64) -> io::Result<()> {
+    let data = serde_json::to_vec(&Selection { chat: own_chat.to_owned(), enabled_at }).map_err(io::Error::other)?;
+    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => file.write_all(&data),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn select(state: &mut State, selection: Option<&Selection>) {
     let chosen = selection.map(|s| s.chat.as_str());
     let at = selection.map_or(0, |s| s.enabled_at);
@@ -127,7 +166,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_path = data.join("session.db");
     let store = SqliteStore::open(session_path.to_string_lossy().as_ref()).await?;
     let (qr_state, qr_path) = (shared.clone(), state_path.clone());
-    let (connected_state, connected_path) = (shared.clone(), state_path.clone());
+    let (connected_state, connected_path, connected_config) = (shared.clone(), state_path.clone(), selection_path.clone());
     let (name_state, name_path) = (shared.clone(), state_path.clone());
     let (logout_state, logout_path, logout_config) = (shared.clone(), state_path.clone(), selection_path.clone());
     let (msg_state, msg_path, config_path) = (shared.clone(), state_path.clone(), selection_path.clone());
@@ -166,15 +205,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .on_connected(move |client| {
-            let (state, path) = (connected_state.clone(), connected_path.clone());
+            let (state, path, config) = (connected_state.clone(), connected_path.clone(), connected_config.clone());
             async move {
                 let mut state = state.lock().unwrap();
                 state.connection = "Linked".into();
                 let own_name = client.push_name();
                 let own_label = if own_name.trim().is_empty() { "You".to_owned() } else { format!("{own_name} (You)") };
-                for jid in [client.pn(), client.lid()].into_iter().flatten() {
-                    state.remember_name(&jid.to_string(), &own_label, true);
+                let own_ids = [client.lid(), client.pn()].into_iter().flatten()
+                    .map(|jid| jid.to_non_ad_string()).collect::<Vec<_>>();
+                state.set_self_chat(own_ids, &own_label);
+                if let Some(id) = &state.self_chat {
+                    let _ = default_selection(&config, id, now());
                 }
+                select(&mut state, read_selection(&config).as_ref());
                 state.qr = None;
                 state.qr_until = 0;
                 let _ = write_state(&path, &state);
@@ -188,6 +231,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state.connection = "Unlinked".into();
                 state.qr = None;
                 state.chats.clear();
+                state.self_chat = None;
+                state.self_ids.clear();
                 state.chat_names.clear();
                 state.known_names.clear();
                 state.entries.clear();
@@ -204,7 +249,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if timestamp < time - 120 || timestamp > time + 60 {
                     return;
                 }
-                let jid = ctx.info.source.chat.to_string();
+                let raw_jid = ctx.info.source.chat.to_non_ad_string();
+                let jid = shared.lock().unwrap().canonical_chat(&raw_jid);
                 if !jid.ends_with("@s.whatsapp.net") && !jid.ends_with("@lid") && !jid.ends_with("@g.us") {
                     return;
                 }
@@ -298,6 +344,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_chat_is_first_and_both_ids_resolve_to_it() {
+        let mut state = State::default();
+        state.discover_chat("5555@lid");
+        state.set_self_chat(vec!["1234@lid".into(), "12025550100@s.whatsapp.net".into()], "You");
+        assert_eq!(state.chats[0], "1234@lid");
+        assert_eq!(state.canonical_chat("12025550100@s.whatsapp.net"), "1234@lid");
+        assert_eq!(state.canonical_chat("5555@lid"), "5555@lid");
+        assert_eq!(state.chat_names.get("1234@lid").map(String::as_str), Some("You"));
+    }
+
+    #[test]
+    fn default_selection_does_not_override_explicit_stop() {
+        let dir = std::env::temp_dir().join(format!("dashboard-selection-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("selection.json");
+        default_selection(&path, "1234@lid", 42).unwrap();
+        let selected = read_selection(&path).unwrap();
+        assert_eq!(selected.chat, "1234@lid");
+        assert_eq!(selected.enabled_at, 42);
+        fs::write(&path, "{}").unwrap();
+        default_selection(&path, "1234@lid", 43).unwrap();
+        assert!(read_selection(&path).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn names_do_not_change_chat_ids() {
         let mut state = State::default();
