@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import tempfile
+import threading
 import time
 from urllib.parse import parse_qs
 
@@ -94,13 +95,41 @@ def document(state, selection, show, csrf):
 <section><h2>Numbers</h2><nav>{tabs}</nav><table><thead><tr><th>Phone number</th><th>Status</th><th>Updated</th></tr></thead><tbody>{table}</tbody></table></section>
 <footer>Private session · No raw message archive · Results refresh automatically.</footer></main></body></html>'''
 
-def create_app(password=None, runtime=None):
+def create_app(password=None, runtime=None, access_key=None):
     password = os.environ.get("DASHBOARD_PASSWORD", "") if password is None else password
-    if len(password) < 20:
-        raise RuntimeError("Set DASHBOARD_PASSWORD to a unique password of at least 20 characters")
+    access_key = os.environ.get("DASHBOARD_ACCESS_KEY", "") if access_key is None else access_key
+    if len(password) < 4:
+        raise RuntimeError("Set DASHBOARD_PASSWORD to at least four characters")
+    if len(password) < 20 and not access_key:
+        raise RuntimeError("Short passwords require DASHBOARD_ACCESS_KEY")
+    if access_key and (len(access_key) < 24 or not all(c.isascii() and (c.isalnum() or c in "_-") for c in access_key)):
+        raise RuntimeError("DASHBOARD_ACCESS_KEY must be at least 24 URL-safe random characters")
+    username = access_key or "admin"
     runtime = Path(runtime or os.environ.get("DASHBOARD_RUNTIME", "/run/number-dashboard"))
     csrf = secrets.token_urlsafe(32)
-    expected = ("admin:" + password).encode()
+    expected = (username + ":" + password).encode()
+    failed = {}
+    failure_lock = threading.Lock()
+
+    def limited(peer):
+        now = time.monotonic()
+        with failure_lock:
+            for address, (count, until) in list(failed.items()):
+                if until <= now:
+                    failed.pop(address, None)
+            return failed.get(peer, (0, 0))[0] >= 5
+
+    def record_failure(peer):
+        now = time.monotonic()
+        with failure_lock:
+            if len(failed) >= 256 and peer not in failed:
+                return
+            count, until = failed.get(peer, (0, now + 60))
+            failed[peer] = (count + 1, max(until, now + 60) if count < 5 else until)
+
+    def clear_failure(peer):
+        with failure_lock:
+            failed.pop(peer, None)
 
     def app(env, start):
         def response(code, body=b"", content_type="text/plain; charset=utf-8", extra=()):
@@ -115,13 +144,20 @@ def create_app(password=None, runtime=None):
         path, method = env.get("PATH_INFO", "/"), env.get("REQUEST_METHOD","GET")
         if path == "/health" and method == "GET":
             return response("200 OK","ok")
+        peer = env.get("REMOTE_ADDR", "local")
+        authorization = env.get("HTTP_AUTHORIZATION", "")
+        if authorization and limited(peer):
+            return response("429 Too Many Requests", "Too many failed sign-ins. Try again later.", extra=[("Retry-After", "60")])
         try:
-            scheme, encoded = env.get("HTTP_AUTHORIZATION","").split(" ", 1)
+            scheme, encoded = authorization.split(" ", 1)
             authorized = scheme.lower() == "basic" and hmac.compare_digest(base64.b64decode(encoded, validate=True), expected)
         except (ValueError, binascii.Error):
             authorized = False
         if not authorized:
+            if authorization:
+                record_failure(peer)
             return response("401 Unauthorized","Authentication required",extra=[("WWW-Authenticate",'Basic realm="Personal number dashboard", charset="UTF-8"')])
+        clear_failure(peer)
         state = read_json(runtime/"state.json", {})
         selection = read_json(runtime/"selection.json", {})
         if path == "/qr" and method == "GET":
